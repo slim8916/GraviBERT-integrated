@@ -1,12 +1,12 @@
 # Gravitational Wave Parameter Inference with Transformers
 
-This repository contains the PyTorch implementation for the paper **[ GraviBERT: Transformer-based inference for gravitational-wave time series]**. We introduce a hybrid deep learning model that combines a convolutional feature extractor (InceptionTime) with a Transformer encoder to perform parameter inference on gravitational wave time series data.
+This repository contains the PyTorch implementation for the paper **GraviBERT: Transformer-based inference for gravitational-wave time series**. The model integrates a multi-scale convolutional feature extractor (InceptionTime-style) with a Transformer encoder to perform parameter inference directly on noisy gravitational-wave (GW) time-domain data.
 
 ***
 
 ## What is $\texttt{GraviBERT}$?
 
-$\texttt{GraviBERT}$ is a novel deep learning model based on the pioneering transformer architecture, combined with a multi-scae feature extractor and a suitable pretraining strategy. $\texttt{GraviBERT}$ is designed for fast and accurate inference of physical parameters from gravitational wave (GW) time-series data, and aims to accelerate GW data analysis improving upon traditional statistical methods for events detected by observatories such as LIGO and the Einstein Telescope.
+$\texttt{GraviBERT}$ is a novel deep learning model based on the pioneering transformer architecture, combined with a multi-scae feature extractor and a suitable pretraining strategy. $\texttt{GraviBERT}$ is designed for fast and accurate inference of physical parameters from gravitational wave (GW) time-series data, and aims to advance GW data analysis. 
 
 ***
 
