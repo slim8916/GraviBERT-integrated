@@ -2,3 +2,5 @@ wandb/
 saves/
 __pycache__/
 .env/
+
+parameter_inference/.idea/
