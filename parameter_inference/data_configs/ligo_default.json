@@ -1,0 +1,20 @@
+{
+  "m1_min": 5.0,
+  "m1_max": 150.0,
+  "m1_samples": 30,
+  "m2_min": 5.0,
+  "m2_max": 150.0,
+  "m2_samples": 30,
+  "spin_min": -0.4,
+  "spin_max": 0.4,
+  "spin_samples": 15,
+  "target_snr": 30.0,
+  "initial_distance_mpc": 500.0,
+  "sampling_rate_hz": 4096,
+  "f_cutoff_hz": 20.0,
+  "detector_type": "LIGO",
+  "approximant": "SEOBNRv4",
+  "random_seed_base": 2024,
+  "output_dir": "dataset_ligo_snr30",
+  "experiment_name": "ligo_standard"
+}
