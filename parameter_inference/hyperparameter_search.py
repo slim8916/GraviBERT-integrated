@@ -1,5 +1,6 @@
 """
-Hyperparameter search tool for finding the best model. To know which hyperparameters were used for our experiments, please reffer to the Table 6 in the paper.
+Hyperparameter search tool for finding the best model. To know which hyperparameters were used for our experiments, please reffer to the paper.
+The script needs to be properly run, the training takes a long time
 """
 
 
@@ -372,8 +373,8 @@ def main():
     initial_config_for_dataset = get_default_config()
     initial_config_for_dataset.dataset.batch_size = 128 
     initial_config_for_dataset.dataset.simGWpath = 'SNR_10_subsets/train_20000.h5' # train
-    initial_config_for_dataset.val_path: str = 'SNR_10_splits/val.h5' # validation
-    initial_config_for_dataset.test_path: str = 'SNR_10_splits/test.h5'  # test split, however this split is not used for tuning, it is here only to get correct loaders from dataset.py
+    initial_config_for_dataset.val_path = 'SNR_10_splits/val.h5' # validation
+    initial_config_for_dataset.test_path = 'SNR_10_splits/test.h5'  # test split, however this split is not used for tuning, it is here only to get correct loaders from dataset.py
 
 
     train_loader, val_loader, scaler2 = load_data_and_create_loaders(initial_config_for_dataset)

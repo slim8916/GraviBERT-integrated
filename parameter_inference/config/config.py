@@ -44,7 +44,7 @@ class DatasetConfig:
     # if we want to use minmax or standardization on the targets
     normalize: bool = False
     min_max: bool = True
-    scale_targets: bool = True
+    scale_targets: bool = True # important for convergence and proper training
     
 
 @dataclass
@@ -77,7 +77,7 @@ class WandBConfig:
             "total_steps": None, 
             
             
-            "early_stopping_patience": None, # we use best checkpoint strategy
+            "early_stopping_patience": None, # we use best checkpoint strategy, this proved to be better than stopping after x epochs
             "accumulation_steps": 1, # --> 1 = basic, classic training
             "log_interval": 10,
             "visualize": False, # not working now

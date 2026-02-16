@@ -1,7 +1,7 @@
 from library import *
 
 """
-Define custom loss functions that can be used for training. However we used standard MSE for evaluation.
+Define custom loss functions that can be used for training. However we used standard MSE for evaluation. These were not used in the end
 """
 
 class RMSLELoss(nn.Module):

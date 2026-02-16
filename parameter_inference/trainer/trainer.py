@@ -97,7 +97,7 @@ class Trainer:
         self.scaler_y = scaler_y
         
         if test_loader is not None and hasattr(test_loader.dataset, 'tensors'):
-            target_dim = test_loader.dataset.tensors[1].shape[1] if len(test_loader.dataset.tensors[1].shape) > 1 else 1
+            target_dim = test_loader.dataset.tensors[2].shape[1] if len(test_loader.dataset.tensors[2].shape) > 1 else 1
         else:
             target_dim = 1
             
@@ -765,6 +765,8 @@ class Trainer:
         running_train_mae_per_target = [0.0] * target_count
         running_train_preds = [[] for _ in range(target_count)]
         running_train_targets = [[] for _ in range(target_count)]
+
+        epoch_example_ct = 0
         
         self.optimizer.zero_grad()
 
@@ -777,6 +779,8 @@ class Trainer:
             model_input = inputs
             targets = targets.to(self.device)
             mask = mask.to(self.device)
+
+            epoch_example_ct += batch_size
 
             outputs = self.model(model_input, mask)
             loss = self.criterion(outputs, targets)
@@ -817,7 +821,7 @@ class Trainer:
             self.global_example_ct += batch_size
 
             if (batch_idx + 1) % self.log_interval == 0:
-                overall_mae = sum(running_train_mae_per_target) / (len(running_train_mae_per_target) * self.train_example_ct)
+                overall_mae = sum(running_train_mae_per_target) / (len(running_train_mae_per_target) * epoch_example_ct) # if this is problematic then use self.train_example_ct, we need to not reset val_example cause of wandb, overall base your statistics on per-target MAE
                 self._train_log(loss.item() * self.accumulation_steps, overall_mae, self.train_example_ct, epoch)
 
         avg_train_loss = running_train_loss / len(self.train_loader.dataset)
@@ -867,6 +871,8 @@ class Trainer:
         running_val_preds = [[] for _ in range(target_count)]
         running_val_targets = [[] for _ in range(target_count)]
 
+        epoch_example_ct = 0
+
         with torch.no_grad():
             for batch_idx, batch_data in enumerate(tqdm(self.val_loader, 
                                               desc=f'Epoch {epoch + 1}/{self.num_epochs} [Validation]')):
@@ -877,6 +883,8 @@ class Trainer:
                 model_input = inputs
                 targets = targets.to(self.device)
                 mask = mask.to(self.device)
+
+                epoch_example_ct += batch_size
 
                 outputs = self.model(model_input, mask)
                 loss = self.criterion(outputs, targets)
@@ -897,7 +905,7 @@ class Trainer:
                 self.val_example_ct += batch_size
 
                 if (batch_idx + 1) % (self.log_interval // 2) == 0:
-                    overall_mae = sum(running_val_mae_per_target) / (len(running_val_mae_per_target) * self.val_example_ct)
+                    overall_mae = sum(running_val_mae_per_target) / (len(running_val_mae_per_target) * epoch_example_ct) ## if this is problematic then use self.val_example_ct, we need to not reset val_example cause of wandb, overall base your statistics on per-target MAE
                     self._validate_log(loss.item(), overall_mae, self.val_example_ct, epoch)
 
         avg_val_loss = running_val_loss / len(self.val_loader.dataset)

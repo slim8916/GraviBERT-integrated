@@ -14,8 +14,8 @@
   "f_cutoff_hz": 20.0,
   "detector_type": "ET",
   "sensitivity_file": "ETB_PSD.txt",
-  "approximant": "IMRPhenomD",
+  "approximant": "SEOBNRv4",
   "random_seed_base": 2024,
-  "output_dir": "phenom_100k_30snr",
-  "experiment_name": "et_phenom"
+  "output_dir": "et_seobnr",
+  "experiment_name": "et_seobnr"
 }

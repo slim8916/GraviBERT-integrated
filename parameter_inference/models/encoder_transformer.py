@@ -301,7 +301,7 @@ class InceptionTimeNetwork(nn.Module):
             else:
                 self.residual_projections.append(nn.Identity())
 
-            if i < num_blocks : 
+            if i < num_blocks : # so the num of downsamplers will be the same as in the config
                 
                 if downsample_kernel == 2 and downsample_stride == 2:
                     padding_ds = 0
