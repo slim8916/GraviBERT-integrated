@@ -1,6 +1,6 @@
 # Gravitational Wave Parameter Inference with Transformers
 
-This repository contains the code of $\texttt{GraviBERT}$, based on the paper **GraviBERT: Transformer-based inference for gravitational-wave time series**. $\texttt{GraviBERT}$ integrates a multi-scale convolutional feature extractor with a transformer encoder to perform parameter inference directly on noisy gravitational-wave (GW) time-domain data.
+This repository contains the code of $\texttt{GraviBERT}$, based on the paper **GraviBERT: Transformer-based inference for gravitational-wave time series** by Martin Benedikt and Ippocratis Saltas. $\texttt{GraviBERT}$ integrates a multi-scale convolutional feature extractor with a transformer encoder to perform parameter inference directly on noisy gravitational-wave (GW) time-domain data.
 
 ***
 
