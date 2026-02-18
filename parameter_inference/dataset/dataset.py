@@ -173,6 +173,7 @@ def get_loaders(config, train, train_masks, val, val_masks, y_train, y_val, hype
 def create_geometric_segment_mask_batch( waveforms_batch, padding_masks_batch, masking_ratio, mask_segment_mean_len):
     """
     Creates a batch of dynamically masked waveforms and their corresponding loss masks.
+    This is the approximation to the markov chain
     """
     B, L = waveforms_batch.shape
     device = waveforms_batch.device

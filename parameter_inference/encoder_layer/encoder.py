@@ -2,7 +2,7 @@ from library import *
 
 """
 Inspired from https://github.com/ludovicobuizza/HAR-Transformer
-This is encoder layer with batch normalization instead of layer normalization. This encoder layer was not used in our latest experiments.
+This is encoder layer with batch normalization instead of layer normalization. This encoder layer was not used in our latest experiments but is kept here for possible future use.
 """
 class BatchNormEncoderLayer(nn.modules.Module):
 

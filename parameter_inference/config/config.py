@@ -6,7 +6,7 @@ import os
 """
 Configuration file for experiments.
 
-The most simple way to run experiment is to select all experiment parameters here and then run: python main.py
+The most simple way to run experiment is to select all experiment parameters here and then run: python3 main.py, the config file will be stored locally and if you use wandb then it will be uploaded to your wandb account too
 """
 
 @dataclass

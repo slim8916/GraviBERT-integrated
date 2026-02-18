@@ -1,6 +1,6 @@
 """
 Hyperparameter search tool for finding the best model. To know which hyperparameters were used for our experiments, please reffer to the paper.
-The script needs to be properly run, the training takes a long time
+The script needs to be properly run/tested, the training takes a long time
 """
 
 

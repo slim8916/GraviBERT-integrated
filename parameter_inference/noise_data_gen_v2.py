@@ -228,7 +228,7 @@ def generate_et_waveform(
         noise = noise_from_psd(len(hp), delta_t, psd, seed=random_seed)
         
     except Exception as e:
-        noise_data = np.random.normal(0, 0.02*np.mean(abs(hp)), len(hp)) # 0.02 can be tweaked to be made larger about ~ 0.1, in order to create more noise.
+        noise_data = np.random.normal(0, 0.02*np.mean(abs(hp)), len(hp)) # 0.02 can be tweaked to be made larger about ~ 0.1, in order to create more noise or just skip the problematic waves, both works
         noise = TimeSeries(noise_data, delta_t=delta_t, epoch=hp.start_time)
         
     noise._epoch = waveform_epoch

@@ -16,7 +16,7 @@ Defines the deep learning models for gravitational wave parameter inference.
 This module contains the implementation of several architectures, including:
 - InceptionTimeNetwork: A feature extractor based on the InceptionTime architecture.
 - GraviBERT: A Transformer model that uses the InceptionTimeNetwork
-  as a feature extractor for processing 1D gravitational wave time-series data.
+  as a feature extractor for processing 1D time-series data.
 - TransformerEncoder: A baseline Transformer model. Useful for some experiment work
 - GWPretrainer: A model that encapsulates the pretraining task
 
@@ -85,7 +85,7 @@ def check_nan(tensor, name="tensor"):
         name (str): Name of the tensor
     """
     if torch.isnan(tensor).any():
-        print(f"❌ NaN detected in {name}")
+        print(f" NaN detected in {name}")
         print(f"  - Shape: {tensor.shape}")
         print(f"  - Min: {tensor[~torch.isnan(tensor)].min() if torch.sum(~torch.isnan(tensor)) > 0 else 'all NaN'}")
         print(f"  - Max: {tensor[~torch.isnan(tensor)].max() if torch.sum(~torch.isnan(tensor)) > 0 else 'all NaN'}")
@@ -97,7 +97,7 @@ def check_nan(tensor, name="tensor"):
 
 class InceptionTimeModule(nn.Module):
     """
-    A single InceptionTime module inspired from Fawaz et al. (2019).
+    A single InceptionTime module heavily inspired from Fawaz et al. (2019).
 
     This module consists of a bottleneck layer to reduce dimensionality, followed by
     multiple parallel 1D convolutions with different kernel sizes, and a parallel
@@ -370,7 +370,7 @@ class InceptionTimeNetwork(nn.Module):
     
 class MassRegressionHead(nn.Module):
     """
-    A simple MLP regression head to predict mass parameters.
+    A simple MLP regression head to predict Gravitational Wave parameters.
 
     This network takes flattened features from an encoder, passes them through
     a series of dense layers, and outputs the final regression values.
@@ -392,7 +392,7 @@ class MassRegressionHead(nn.Module):
             layers.append(nn.GELU())
             layers.append(nn.Dropout(dropout))
             
-        final_linear = nn.Linear(dims[-1], 4) # do not use dropout at the end!!
+        final_linear = nn.Linear(dims[-1], 4) # do not use dropout at the end!! 4 parameters are predicted
         nn.init.kaiming_normal_(final_linear.weight) # this could be initialize differently
         nn.init.constant_(final_linear.bias, 0.001)
         
