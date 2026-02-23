@@ -3,8 +3,6 @@
 This repository contains the code of $\texttt{GraviBERT}$, based on the paper **GraviBERT: Transformer-based inference for gravitational-wave time series** by Martin Benedikt and Ippocratis Saltas. It includes the model architecture, pretraining and fine-tuning scripts, model weights, and supporting notebooks.
 **Paper**: https://arxiv.org/pdf/2512.21390.
 
-***
-
 ## What is $\texttt{GraviBERT}$?
 
 $\texttt{GraviBERT}$ is a deep learning model that brings together a transformer-based architecture, a multi-scale feature extractor, and a targeted pretraining strategy to learn stable representations of GW time-series data. Its design aims to capture waveform structure in a way that remains coherent under domain shifts, supporting point-estimate parameter inference in its current form. In its current form, the model accounts only for the model uncertainty through MC dropoputs. On going work revolves around extending it to full Bayesian inference task. Its pretraining strategy works as a proof-of-concept for the benefits of pretraining for gravitational wave inference. 
@@ -16,7 +14,7 @@ $\texttt{GraviBERT}$ is a deep learning model that brings together a transformer
 -- Domain adaptation: up to 47% error reduction and 15× faster convergence on small target datasets.
 -- Cross-waveform transfer: up to 44% MAE reductions, R² > 0.9 for mass parameters at SNR = 10.
 
-***
+
 
 ## 📊 Architecture Visualization
 
@@ -42,7 +40,7 @@ Physical Parameter Inference (e.g. black hole masses, spins)
   
 - **Fine-tuning:** The pretrained encoder is then adapted for supervised regression on labeled GW events.
 
-***
+
 
 ## 📂 Directory Structure
 
@@ -99,7 +97,7 @@ The project is organized as follows to separate concerns like data handling, mod
 └── README.md
 ```
 
-***
+
 
 ## 📁 Overview of File Formats
 
@@ -118,7 +116,7 @@ The code uses the following file formats for different purposes.
 - **Metadata & Logging:**  
   CSV (`.csv`) files tabulating physical parameters associated to waveforms, or training/evaluation metadata.
 
-***
+
 
 ## 🛠️ Installation
 
@@ -138,7 +136,7 @@ The code uses the following file formats for different purposes.
 
     An NVIDIA GPU with ≥ 40GB VRAM is recommended for training. Training on CPU is possible, but it is much slower. Typical batch size should be about 250 – 256, depending on GPU memory.
 
-***
+
 
 
 ## 📈 Running Experiments
@@ -182,7 +180,7 @@ To fine-tune, set `pretrained: true` in your JSON config and provide the path to
 }
 ```
 
-***
+
 
 ## ⚙️ Configuration
 
@@ -252,7 +250,7 @@ Note: The actual output directory is dynamically created as `experiments/{experi
 
 We use [Weights & Biases](https://wandb.ai/) to monitor experiments, but the system works without WandB as well.
 
-***
+
 
 ## Running experiments without Weights & Biases
 
@@ -260,7 +258,7 @@ We use [Weights & Biases](https://wandb.ai/) to monitor experiments, but the sys
   - Install it with `pip install wandb`.
   - Or alternatively, set `"use_wandb": false` in the config file. Core training and evaluation will still work as usual.
 
-***
+
 
 ## Data generation
 
