@@ -1,11 +1,11 @@
 # Gravitational Wave Inference with Transformers
 
 This repository contains the code of $\texttt{GraviBERT}$, based on the paper **GraviBERT: Transformer-based inference for gravitational-wave time series** by Martin Benedikt and Ippocratis Saltas. It includes the model architecture, pretraining and fine-tuning scripts, model weights, and supporting notebooks.
-**Paper**: https://arxiv.org/pdf/2512.21390.
+**Paper**: https://arxiv.org/abs/2512.21390.
 
 ## What is $\texttt{GraviBERT}$?
 
-$\texttt{GraviBERT}$ is a deep learning model that brings together a transformer-based architecture, a multi-scale feature extractor, and a targeted pretraining strategy to learn transferable representations of GW time-series data. Its design aims to capture waveform structures in a way that remains coherent under domain shifts (e.g. transfer across detectors). In its current form, the model accounts only for the model uncertainty through MC dropoputs. On going work revolves around extending it to full Bayesian inference. 
+$\texttt{GraviBERT}$ is a deep learning model that brings together a transformer-based architecture, a multi-scale feature extractor, and a targeted pretraining strategy to learn transferable representations of GW time-series data. Its design aims to capture waveform structures in a way that remains coherent under domain shifts (e.g. transfer across detectors). In its current form, the model accounts only for the model uncertainty through MC dropoputs. Ongoing work revolves around extending it to full Bayesian inference. 
 
 The model's BERT-like pretraining strategy is a key novelty, and works as a proof-of-concept for the benefits of pretraining for gravitational-wave inference. 
 
@@ -14,7 +14,7 @@ The model's BERT-like pretraining strategy is a key novelty, and works as a proo
 - Up to 31% MAE reduction for in-domain parameter inference (point estimates).
 - Up to ~6.6× faster training convergence.
 - Domain adaptation: up to 47% error reduction and 15× faster convergence on small target datasets.
-- Cross-waveform transfer: up to 44% MAE reductions, R² > 0.9 for mass parameters at SNR = 10 (point estimates).
+- Cross-waveform approximant transfer: up to 44% MAE reductions, R² > 0.9 for mass parameters at SNR = 10 (point estimates).
 
 
 ## 📊 Architecture Visualization
