@@ -20,19 +20,16 @@ $\texttt{GraviBERT}$ is a deep learning model that brings together a transformer
 Below is a simplified overview of the GraviBERT architecture. We refer to the publication for more details.
 
 ```
-Raw GW Waveform in the time domain
+Raw signal in the time domain
       │
       ▼
-InceptionTime Feature Extractor
+Multi-scale Feature Extractor
       │
       ▼
 Transformer Encoder 
       │
       ▼
-Regression Head
-      │
-      ▼
-Physical Parameter Inference (e.g. black hole masses, spins)
+Inference head (e.g. parameter inference for black hole masses, spins)
 ```
 
 - **Pretraining:** Unlabeled waveforms are masked in feature space and reconstructed by the model.
