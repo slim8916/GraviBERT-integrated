@@ -5,7 +5,9 @@ This repository contains the code of $\texttt{GraviBERT}$, based on the paper **
 
 ## What is $\texttt{GraviBERT}$?
 
-$\texttt{GraviBERT}$ is a deep learning model that brings together a transformer-based architecture, a multi-scale feature extractor, and a targeted pretraining strategy to learn transferable representations of GW time-series data. Its design aims to capture waveform structures in a way that remains coherent under domain shifts (e.g. transfer across detectors). In its current form, the model accounts only for the model uncertainty through MC dropoputs. On going work revolves around extending it to full Bayesian inference. Its BERT-like pretraining strategy is a key novelty, and works as a proof-of-concept for the benefits of pretraining for gravitational-wave inference. 
+$\texttt{GraviBERT}$ is a deep learning model that brings together a transformer-based architecture, a multi-scale feature extractor, and a targeted pretraining strategy to learn transferable representations of GW time-series data. Its design aims to capture waveform structures in a way that remains coherent under domain shifts (e.g. transfer across detectors). In its current form, the model accounts only for the model uncertainty through MC dropoputs. On going work revolves around extending it to full Bayesian inference. 
+
+The model's BERT-like pretraining strategy is a key novelty, and works as a proof-of-concept for the benefits of pretraining for gravitational-wave inference. 
 
 **Key results of pretrained model vs training from scratch**:
 
