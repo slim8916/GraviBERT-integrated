@@ -1,4 +1,4 @@
-# Gravitational Wave Inference with Transformers
+# Transformer-based inference for Gravitational Waves
 
 This repository contains the code of $\texttt{GraviBERT}$, based on the paper **GraviBERT: Transformer-based inference for gravitational-wave time series** by Martin Benedikt and Ippocratis Saltas. It includes the model architecture, pretraining and fine-tuning scripts, model weights, and supporting notebooks.
 **Paper**: https://arxiv.org/abs/2512.21390.
