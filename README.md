@@ -5,19 +5,19 @@ This repository contains the code of $\texttt{GraviBERT}$, based on the paper **
 
 ## What is $\texttt{GraviBERT}$?
 
-$\texttt{GraviBERT}$ is a deep learning model that brings together a transformer-based architecture, a multi-scale feature extractor, and a targeted pretraining strategy to learn stable representations of GW time-series data. Its design aims to capture waveform structure in a way that remains coherent under domain shifts, supporting point-estimate parameter inference in its current form. In its current form, the model accounts only for the model uncertainty through MC dropoputs. On going work revolves around extending it to full Bayesian inference task. Its pretraining strategy works as a proof-of-concept for the benefits of pretraining for gravitational wave inference. 
+$\texttt{GraviBERT}$ is a deep learning model that brings together a transformer-based architecture, a multi-scale feature extractor, and a targeted pretraining strategy to learn transferable representations of GW time-series data. Its design aims to capture waveform structures in a way that remains coherent under domain shifts (e.g. transfer across detectors). In its current form, the model accounts only for the model uncertainty through MC dropoputs. On going work revolves around extending it to full Bayesian inference. Its pretraining strategy works as a proof-of-concept for the benefits of pretraining for gravitational wave inference. 
 
 **Key results of pretrained model vs training from scratch**:
 
 - Up to 31% MAE reduction for in-domain parameter inference (point estimates).
 - Up to ~6.6× faster training convergence.
 - Domain adaptation: up to 47% error reduction and 15× faster convergence on small target datasets.
-- Cross-waveform transfer: up to 44% MAE reductions, R² > 0.9 for mass parameters at SNR = 10.
+- Cross-waveform transfer: up to 44% MAE reductions, R² > 0.9 for mass parameters at SNR = 10 (point estimates).
 
 
 ## 📊 Architecture Visualization
 
-Below is a simplified overview of the GraviBERT architecture. We refer to the publication for more details.
+Below is a simplified, schematic overview of the GraviBERT architecture. We refer to the arXiv paper for more details.
 
 ```
 Raw signal in the time domain
