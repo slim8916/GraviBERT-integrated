@@ -9,11 +9,10 @@ $\texttt{GraviBERT}$ is a deep learning model that brings together a transformer
 
 **Key results of pretrained model vs training from scratch**:
 
--- Up to 31% MAE reduction for in-domain parameter inference (point estimates).
--- Up to ~6.6× faster training convergence.
--- Domain adaptation: up to 47% error reduction and 15× faster convergence on small target datasets.
--- Cross-waveform transfer: up to 44% MAE reductions, R² > 0.9 for mass parameters at SNR = 10.
-
+- Up to 31% MAE reduction for in-domain parameter inference (point estimates).
+- Up to ~6.6× faster training convergence.
+- Domain adaptation: up to 47% error reduction and 15× faster convergence on small target datasets.
+- Cross-waveform transfer: up to 44% MAE reductions, R² > 0.9 for mass parameters at SNR = 10.
 
 
 ## 📊 Architecture Visualization
