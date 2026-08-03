@@ -16,5 +16,13 @@
   "approximant": "SEOBNRv4",
   "random_seed_base": 2024,
   "output_dir": "dataset_ligo_snr30",
-  "experiment_name": "ligo_standard"
+  "experiment_name": "ligo_standard",
+  "parallel": false,
+  "num_workers": 1,
+  "shard_size": 250,
+  "batch_size": 1000,
+  "keep_shards": false,
+  "overwrite_output": false,
+  "allow_skips": false,
+  "use_buggy_noise": false
 }

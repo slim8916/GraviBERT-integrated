@@ -2,7 +2,7 @@
 Configuration system for gravitational wave data generation.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 import json
 import numpy as np
 
@@ -34,6 +34,19 @@ class DataGenConfig:
     random_seed_base: int = 2024
     output_dir: str = "generated_dataset"
     experiment_name: str = "gw_dataset"
+
+    # Parallel generation settings. Defaults keep the original sequential behavior.
+    parallel: bool = False
+    num_workers: int = 1
+    shard_size: int = 250
+    batch_size: int = 1000
+    keep_shards: bool = False
+    overwrite_output: bool = False
+    allow_skips: bool = False
+
+    # Noise-generation compatibility mode. Default is fixed/noisefix behavior.
+    # Set true only to reproduce the original GraviBERT PyCBC length/ET fallback bugs.
+    use_buggy_noise: bool = False
     
     def get_m1_range(self):
         return np.unique(np.linspace(self.m1_min, self.m1_max, self.m1_samples))
@@ -55,6 +68,8 @@ class DataGenConfig:
     def load_json(cls, filename):
         with open(filename, 'r') as f:
             data = json.load(f)
+        valid_fields = {field.name for field in fields(cls)}
+        data = {key: value for key, value in data.items() if key in valid_fields}
         return cls(**data)
 
 

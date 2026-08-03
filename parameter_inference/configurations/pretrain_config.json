@@ -7,8 +7,8 @@
     "output_dir": "unified_experiment_results",
     "shuffle": true,
     "batch_size": 250,
-    "num_workers": 0,
-    "pin_memory": false,
+    "num_workers": 4,
+    "pin_memory": true,
     "pretrained": false,
     "pretrained_model_path": "",
     "test_size": 0.1,
@@ -58,6 +58,21 @@
     "lr": 0.0001,
     "masking_ratio": 0.15,
     "mask_segment_len": 32
+  },
+  "performance": {
+    "amp": true,
+    "amp_dtype": "bf16",
+    "allow_tf32": true,
+    "matmul_precision": "high",
+    "cudnn_benchmark": true,
+    "deterministic": false,
+    "fused_adamw": true,
+    "zero_grad_set_to_none": true,
+    "non_blocking_transfer": true,
+    "ddp_gradient_as_bucket_view": true,
+    "ddp_static_graph": false,
+    "compile_model": false,
+    "gradient_debug": false
   },
   "experiment_name": "GraviBERT_pretraining_experiment",
   "output_dir": "configurations"

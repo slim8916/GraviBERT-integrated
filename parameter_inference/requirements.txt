@@ -1,12 +1,16 @@
+--extra-index-url https://download.pytorch.org/whl/cu121
+
 aquarel==0.0.7
 h5py==3.14.0
+lalsuite==7.26.15
 matplotlib==3.10.0
 numpy==2.0.2
 optuna==4.4.0
 pandas==2.2.2
-pycbc==2.9.0
+PyCBC==2.9.0
 scikit-learn==1.6.1
 scipy==1.15.3
 seaborn==0.13.2
-torch==2.6.0+cu124
+torch==2.5.1+cu121
 tqdm==4.67.1
+wandb==0.28.0

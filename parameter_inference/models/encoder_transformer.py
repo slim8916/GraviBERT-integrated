@@ -8,6 +8,14 @@ import numpy as np
 import torch
 import torch.nn as nn
 import math
+import warnings
+import os
+
+warnings.filterwarnings(
+    "ignore",
+    message=r"The PyTorch API of nested tensors is in prototype stage.*",
+    category=UserWarning,
+)
 
 
 """
@@ -84,6 +92,9 @@ def check_nan(tensor, name="tensor"):
         tensor (Pytorch Tensor): The tensor to be checked
         name (str): Name of the tensor
     """
+    if os.environ.get("GRAVIBERT_DEBUG_NAN", "0").lower() not in ("1", "true", "yes", "on"):
+        return False
+
     if torch.isnan(tensor).any():
         print(f" NaN detected in {name}")
         print(f"  - Shape: {tensor.shape}")
@@ -500,6 +511,15 @@ class GraviBERT(nn.Module):
 
         self.downsample_stride = 2
         self.downsample_kernel = 2
+        self.mask_downsampler = nn.Sequential(*[
+            nn.MaxPool1d(
+                kernel_size=self.downsample_kernel,
+                stride=self.downsample_stride,
+                padding=0,
+                ceil_mode=True,
+            )
+            for _ in range(self.num_downsampling_layers)
+        ])
         
         
         expected_reduced_seq_len = self.default_seq_len
@@ -590,16 +610,7 @@ class GraviBERT(nn.Module):
             mask_float = src_key_padding_mask.float()
             mask_float = mask_float.unsqueeze(1) 
 
-            downsampled_mask = mask_float 
-
-            for i in range(self.num_downsampling_layers): 
-                temp_pool_layer = nn.MaxPool1d(
-                    kernel_size=self.downsample_kernel, 
-                    stride=self.downsample_stride,   
-                    padding=0, 
-                    ceil_mode=True 
-                )
-                downsampled_mask = temp_pool_layer(downsampled_mask)
+            downsampled_mask = self.mask_downsampler(mask_float)
             
             downsampled_mask = downsampled_mask.squeeze(1) 
             downsampled_mask_bool = downsampled_mask > 0.5 
@@ -808,9 +819,12 @@ class GWPretrainer(nn.Module):
         prediction = predicted_tokens[loss_mask_out]
 
         if target.numel() == 0:
-            loss = torch.tensor(0.0, device=self.device, requires_grad=True)
+            # Keep the zero loss connected to the model graph.  This is safer
+            # for DDP than returning a new standalone tensor, because all ranks
+            # still run a normal backward pass through the same parameter graph.
+            loss = predicted_tokens.sum() * 0.0
         else:
-            loss = F.mse_loss(prediction, target)
+            loss = F.mse_loss(prediction.float(), target.float())
 
         return loss
 

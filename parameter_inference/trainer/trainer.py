@@ -18,6 +18,8 @@ import pandas as pd
 from aquarel import load_theme
 from scipy.stats import binned_statistic_2d
 import json
+from utils.common import autocast_context
+from utils.distributed import barrier, reduce_sum_tensor, unwrap_model
 
 class Trainer:
     """
@@ -43,7 +45,11 @@ class Trainer:
         use_wandb: bool = True,
         log_interval: int = 10,
         custom_metrics: Optional[Dict[str, Callable]] = None,
-        wandb_config: Optional[Dict[str, Any]] = None
+        wandb_config: Optional[Dict[str, Any]] = None,
+        distributed: bool = False,
+        rank: int = 0,
+        world_size: int = 1,
+        config=None
     ):
         """
         Initialize the Trainer class.
@@ -109,6 +115,15 @@ class Trainer:
         self.use_wandb = use_wandb
         self.log_interval = log_interval
         self.wandb_config = wandb_config
+        self.distributed = distributed
+        self.rank = rank
+        self.world_size = world_size
+        self.is_main_process = rank == 0
+        self.config = config
+        self.performance = getattr(config, "performance", None)
+        self.non_blocking_transfer = bool(getattr(self.performance, "non_blocking_transfer", False))
+        self.zero_grad_set_to_none = bool(getattr(self.performance, "zero_grad_set_to_none", False))
+        self.gradient_debug = bool(getattr(self.performance, "gradient_debug", False))
         
         self.custom_metrics = custom_metrics or {}
         
@@ -156,17 +171,20 @@ class Trainer:
         
         start_epoch = 0
         
-        if not resume_training or not os.path.exists(log_file_path):
+        if (not resume_training or not os.path.exists(log_file_path)) and self.is_main_process:
             log_df = pd.DataFrame(columns=['epoch', 'train_loss', 'val_loss', 'learning_rate', 'epoch_duration_sec'])
             log_df.to_csv(log_file_path, index=False)
             self.best_val_loss = float('inf')
             best_epoch = 0
         else:
-            print(f"Resuming training, loading log from {log_file_path}")
-            checkpoint_path = os.path.join(self.save_dir, 'last_checkpoint.pth')
-            if os.path.exists(checkpoint_path):
-                 start_epoch = self._load_checkpoint(checkpoint_path)
-                 print(f"Resumed training from epoch {start_epoch}. Best validation loss so far: {self.best_val_loss:.4f}")
+            if resume_training:
+                print(f"Resuming training, loading log from {log_file_path}")
+                checkpoint_path = os.path.join(self.save_dir, 'last_checkpoint.pth')
+                if os.path.exists(checkpoint_path):
+                     start_epoch = self._load_checkpoint(checkpoint_path)
+                     print(f"Resumed training from epoch {start_epoch}. Best validation loss so far: {self.best_val_loss:.4f}")
+
+        barrier()
 
         if self.use_wandb:
             wandb.watch(self.model, self.criterion, log='all', log_freq=self.log_interval)
@@ -175,6 +193,10 @@ class Trainer:
         
         for epoch in range(start_epoch, self.num_epochs):
             epoch_start_time = time.time()
+
+            train_sampler = getattr(self.train_loader, "sampler", None)
+            if hasattr(train_sampler, "set_epoch"):
+                train_sampler.set_epoch(epoch)
             
             train_loss = self._train_one_epoch(epoch)
             val_loss = self._validate_one_epoch(epoch)
@@ -189,7 +211,8 @@ class Trainer:
                 'learning_rate': current_lr,
                 'epoch_duration_sec': epoch_time
             }
-            pd.DataFrame([epoch_results]).to_csv(log_file_path, mode='a', header=False, index=False)
+            if self.is_main_process:
+                pd.DataFrame([epoch_results]).to_csv(log_file_path, mode='a', header=False, index=False)
 
             if self.scheduler:
                 if self.scheduler_type == "ReduceLROnPlateau":
@@ -208,10 +231,11 @@ class Trainer:
                 self.best_val_loss = val_loss
                 self.epoch_no_improvement = 0
                 
-                best_info = {'best_epoch': epoch + 1, 'best_val_loss': self.best_val_loss}
-                with open(best_checkpoint_info_path, 'w') as f:
-                    json.dump(best_info, f, indent=4)
-                print(f"Saved best epoch info to {best_checkpoint_info_path}")
+                if self.is_main_process:
+                    best_info = {'best_epoch': epoch + 1, 'best_val_loss': self.best_val_loss}
+                    with open(best_checkpoint_info_path, 'w') as f:
+                        json.dump(best_info, f, indent=4)
+                    print(f"Saved best epoch info to {best_checkpoint_info_path}")
 
             else:
                 self.epoch_no_improvement += 1
@@ -222,7 +246,7 @@ class Trainer:
         total_time = time.time() - start_time
         print(f"\nTraining completed in {total_time / 3600:.2f} hours")
         
-        final_history_df = pd.read_csv(log_file_path)
+        final_history_df = pd.read_csv(log_file_path) if self.is_main_process else pd.DataFrame()
         return final_history_df
 
     def test(self, mc_dropout_enabled=True, num_mc_samples=100, test_loader = False, output_dir=None) -> Dict[str, float]:
@@ -242,6 +266,10 @@ class Trainer:
 
         theme = load_theme('scientific')
         theme.apply()
+        plt.rcParams.update({
+            "font.family": "sans-serif",
+            "font.sans-serif": ["DejaVu Sans", "Liberation Sans", "Arial"],
+        })
 
 
         if self.test_loader is None:
@@ -258,7 +286,8 @@ class Trainer:
         best_model_path = os.path.join(self.save_dir, 'best.pth')
         if os.path.exists(best_model_path):
             print(f"Loading best model from {best_model_path} for testing...")
-            self.model.load_state_dict(torch.load(best_model_path, map_location=self.device))
+            best_state_dict = torch.load(best_model_path, map_location=self.device, weights_only=True)
+            unwrap_model(self.model).load_state_dict(best_state_dict)
         else:
             print(f"Best model checkpoint not found: {best_model_path}. Using current model state.")
 
@@ -269,7 +298,7 @@ class Trainer:
             print(f"Running test with MC Dropout enabled ({num_mc_samples} samples)...")
             self.model.train()
             for module in self.model.modules():
-                if isinstance(module, (nn.BatchNorm1d)): # keep batchnorm in eval mode
+                if isinstance(module, nn.modules.batchnorm._BatchNorm): # keep BatchNorm/SyncBatchNorm in eval mode
                     module.eval()
         else:
             print("Running test in standard evaluation mode...")
@@ -292,10 +321,10 @@ class Trainer:
 
                 inputs, masks, targets_scaled = batch_data
                 batch_size = inputs.size(0)
-                inputs = inputs.to(self.device)
-                masks = masks.to(self.device)
+                inputs = inputs.to(self.device, non_blocking=self.non_blocking_transfer)
+                masks = masks.to(self.device, non_blocking=self.non_blocking_transfer)
                 model_input = inputs
-                targets_scaled = targets_scaled.to(self.device) 
+                targets_scaled = targets_scaled.to(self.device, non_blocking=self.non_blocking_transfer)
                 all_original_inputs_list.append(inputs.cpu().numpy().copy()) # Store a copy
 
 
@@ -312,7 +341,8 @@ class Trainer:
 
                     mc_outputs_scaled_batch = []
                     for _ in range(num_mc_samples):
-                        outputs_scaled = self.model(model_input, src_key_padding_mask=transformer_mask)
+                        with autocast_context(self.config, self.device):
+                            outputs_scaled = self.model(model_input, src_key_padding_mask=transformer_mask)
                         mc_outputs_scaled_batch.append(outputs_scaled)
 
                     total_mc_sampling_time += time.time() - start_mc_time
@@ -321,7 +351,7 @@ class Trainer:
 
                     mean_outputs_scaled = torch.mean(mc_outputs_scaled_tensor, dim=0) # use mean for test calculation
                     loss = self.criterion(mean_outputs_scaled, targets_scaled)
-                    mc_outputs_scaled_np = mc_outputs_scaled_tensor.detach().cpu().numpy() # [N, B, num_params]
+                    mc_outputs_scaled_np = mc_outputs_scaled_tensor.detach().float().cpu().numpy() # [N, B, num_params]
                     n_samples_mc, bs, n_params = mc_outputs_scaled_np.shape
                     mc_outputs_scaled_flat = mc_outputs_scaled_np.reshape(-1, n_params)
 
@@ -344,10 +374,11 @@ class Trainer:
 
                 else: 
 
-                    outputs_scaled = self.model(model_input, src_key_padding_mask=transformer_mask)
-                    loss = self.criterion(outputs_scaled, targets_scaled)
+                    with autocast_context(self.config, self.device):
+                        outputs_scaled = self.model(model_input, src_key_padding_mask=transformer_mask)
+                        loss = self.criterion(outputs_scaled, targets_scaled)
 
-                    outputs_scaled_np = outputs_scaled.detach().cpu().numpy()
+                    outputs_scaled_np = outputs_scaled.detach().float().cpu().numpy()
 
                     if self.scaler_y is not None:
                          mean_predictions_inv = self.scaler_y.inverse_transform(outputs_scaled_np)
@@ -614,9 +645,12 @@ class Trainer:
             val_loss: Validation loss
             is_best: Whether this is the best model so far
         """
+        if not self.is_main_process:
+            return
+
         checkpoint = {
             "epoch": epoch + 1,
-            "model_state_dict": self.model.state_dict(),
+            "model_state_dict": unwrap_model(self.model).state_dict(),
             "optimizer_state_dict": self.optimizer.state_dict(),
             "scheduler_state_dict": self.scheduler.state_dict() if self.scheduler else None,
             "best_val_loss": self.best_val_loss,
@@ -628,7 +662,7 @@ class Trainer:
         torch.save(checkpoint, os.path.join(self.save_dir, 'last_checkpoint.pth'))
         
         if is_best:
-            torch.save(self.model.state_dict(), os.path.join(self.save_dir, 'best.pth'))
+            torch.save(unwrap_model(self.model).state_dict(), os.path.join(self.save_dir, 'best.pth'))
             torch.save(checkpoint, os.path.join(self.save_dir, 'best_checkpoint.pth'))
 
     def _load_checkpoint(self, checkpoint_path):
@@ -641,8 +675,8 @@ class Trainer:
         Returns:
             Start epoch for resuming training
         """
-        checkpoint = torch.load(checkpoint_path, map_location=self.device)
-        self.model.load_state_dict(checkpoint["model_state_dict"])
+        checkpoint = torch.load(checkpoint_path, map_location=self.device, weights_only=True)
+        unwrap_model(self.model).load_state_dict(checkpoint["model_state_dict"])
         self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         
         if self.scheduler and checkpoint["scheduler_state_dict"]:
@@ -711,7 +745,8 @@ class Trainer:
                 "train_mae": mae,
                 "learning_rate": current_lr
             }, step=self.global_example_ct)
-        print(f"Loss after {str(example_ct).zfill(5)} examples: {loss:.3f}, MAE: {mae:.3f}")
+        if self.is_main_process:
+            print(f"Loss after {str(example_ct).zfill(5)} examples: {loss:.3f}, MAE: {mae:.3f}")
 
     def _validate_log(self, loss, mae, example_ct, epoch):
         """
@@ -729,7 +764,8 @@ class Trainer:
                 "val_loss": loss,
                 "val_mae": mae
             }, step=self.global_example_ct)
-        print(f"Validation Loss after {str(example_ct).zfill(5)} examples: {loss:.3f}, MAE: {mae:.3f}")
+        if self.is_main_process:
+            print(f"Validation Loss after {str(example_ct).zfill(5)} examples: {loss:.3f}, MAE: {mae:.3f}")
 
 
     def _check_gradients(self):
@@ -748,6 +784,97 @@ class Trainer:
                     has_large = True
         return has_nan, has_large
 
+    def _new_metric_accumulators(self, target_count):
+        return (
+            torch.zeros(target_count, dtype=torch.float64, device=self.device),
+            torch.zeros(target_count, dtype=torch.float64, device=self.device),
+            torch.zeros(target_count, dtype=torch.float64, device=self.device),
+            torch.zeros(target_count, dtype=torch.float64, device=self.device),
+            torch.zeros(target_count, dtype=torch.float64, device=self.device),
+        )
+
+    def _accumulate_regression_metrics(
+        self,
+        outputs,
+        targets,
+        target_count,
+        mae_sums,
+        ss_res_sums,
+        y_sums,
+        y_sq_sums,
+        counts,
+    ):
+        if len(targets.shape) == 1:
+            targets = targets.unsqueeze(1)
+        if len(outputs.shape) == 1:
+            outputs = outputs.unsqueeze(1)
+
+        num_targets = min(target_count, outputs.shape[1], targets.shape[1])
+        if num_targets <= 0:
+            return
+
+        outputs_f = outputs[:, :num_targets].detach().float()
+        targets_f = targets[:, :num_targets].detach().float()
+        diff = outputs_f - targets_f
+
+        mae_sums[:num_targets] += diff.abs().sum(dim=0).to(dtype=torch.float64)
+        ss_res_sums[:num_targets] += diff.square().sum(dim=0).to(dtype=torch.float64)
+        y_sums[:num_targets] += targets_f.sum(dim=0).to(dtype=torch.float64)
+        y_sq_sums[:num_targets] += targets_f.square().sum(dim=0).to(dtype=torch.float64)
+        counts[:num_targets] += targets_f.shape[0]
+
+    def _overall_mae_from_sums(self, mae_sums, counts) -> float:
+        valid = counts > 0
+        if not bool(valid.any().item()):
+            return 0.0
+        return float((mae_sums[valid].sum() / counts[valid].sum()).item())
+
+    def _finalize_target_metrics(
+        self,
+        prefix: str,
+        target_count: int,
+        mae_sums,
+        ss_res_sums,
+        y_sums,
+        y_sq_sums,
+        counts,
+    ):
+        if self.distributed:
+            mae_sums = reduce_sum_tensor(mae_sums, self.device)
+            ss_res_sums = reduce_sum_tensor(ss_res_sums, self.device)
+            y_sums = reduce_sum_tensor(y_sums, self.device)
+            y_sq_sums = reduce_sum_tensor(y_sq_sums, self.device)
+            counts = reduce_sum_tensor(counts, self.device)
+
+        label = "Training" if prefix == "train" else "Validation"
+        target_metrics = {}
+        print(f"\n{label} metrics per target:")
+
+        for i, target_name in enumerate(self.target_names):
+            if i >= target_count:
+                continue
+
+            count = float(counts[i].item())
+            avg_target_mae = float(mae_sums[i].item() / max(count, 1.0))
+
+            if count > 1:
+                ss_res = float(ss_res_sums[i].item())
+                y_sum = float(y_sums[i].item())
+                y_sq_sum = float(y_sq_sums[i].item())
+                ss_tot = y_sq_sum - (y_sum * y_sum / count)
+                if ss_tot > 0:
+                    target_r2 = 1.0 - (ss_res / ss_tot)
+                else:
+                    target_r2 = 1.0 if ss_res == 0 else 0.0
+            else:
+                target_r2 = 0.0
+
+            print(f"  {target_name}: MAE = {avg_target_mae:.4f}, R² = {target_r2:.4f}")
+            target_metrics[f"{prefix}_{target_name}_mae"] = avg_target_mae
+            target_metrics[f"{prefix}_{target_name}_r2"] = target_r2
+
+        return target_metrics
+
     def _train_one_epoch(self, epoch):
         """
         Train one epoch with individual target metrics.
@@ -759,88 +886,103 @@ class Trainer:
             Average training loss for the epoch
         """
         self.model.train()
-        running_train_loss = 0.0
+        running_train_loss = torch.zeros((), dtype=torch.float64, device=self.device)
         
         target_count = len(self.target_names)
-        running_train_mae_per_target = [0.0] * target_count
-        running_train_preds = [[] for _ in range(target_count)]
-        running_train_targets = [[] for _ in range(target_count)]
+        (
+            running_train_mae_per_target,
+            running_train_ss_res_per_target,
+            running_train_y_sum_per_target,
+            running_train_y_sq_sum_per_target,
+            running_train_count_per_target,
+        ) = self._new_metric_accumulators(target_count)
 
         epoch_example_ct = 0
         
-        self.optimizer.zero_grad()
+        self.optimizer.zero_grad(set_to_none=self.zero_grad_set_to_none)
 
-        for batch_idx, batch_data in enumerate(tqdm(self.train_loader, 
-                                              desc=f'Epoch {epoch + 1}/{self.num_epochs} [Training]')):
+        local_sample_count = 0
+        train_log_interval = max(1, self.log_interval)
+        lr_log_interval = max(1, self.log_interval // 2)
+
+        for batch_idx, batch_data in enumerate(tqdm(
+            self.train_loader,
+            desc=f'Epoch {epoch + 1}/{self.num_epochs} [Training]',
+            disable=not self.is_main_process
+        )):
 
             inputs, mask, targets = batch_data
             batch_size = inputs.size(0)
-            inputs = inputs.to(self.device)
+            inputs = inputs.to(self.device, non_blocking=self.non_blocking_transfer)
             model_input = inputs
-            targets = targets.to(self.device)
-            mask = mask.to(self.device)
+            targets = targets.to(self.device, non_blocking=self.non_blocking_transfer)
+            mask = mask.to(self.device, non_blocking=self.non_blocking_transfer)
 
             epoch_example_ct += batch_size
+            local_sample_count += batch_size
 
-            outputs = self.model(model_input, mask)
-            loss = self.criterion(outputs, targets)
+            with autocast_context(self.config, self.device):
+                outputs = self.model(model_input, mask)
+                loss = self.criterion(outputs, targets)
             
             with torch.no_grad():
+                self._accumulate_regression_metrics(
+                    outputs,
+                    targets,
+                    target_count,
+                    running_train_mae_per_target,
+                    running_train_ss_res_per_target,
+                    running_train_y_sum_per_target,
+                    running_train_y_sq_sum_per_target,
+                    running_train_count_per_target,
+                )
 
-                if len(targets.shape) == 1:
-                    targets = targets.unsqueeze(1)
-                if len(outputs.shape) == 1:
-                    outputs = outputs.unsqueeze(1)
-                    
-                for i in range(min(target_count, outputs.shape[1])):
-                    target_mae = self.mae_criterion(outputs[:, i], targets[:, i]).item()
-                    running_train_mae_per_target[i] += target_mae * batch_size
-                    
-                    running_train_preds[i].extend(outputs[:, i].cpu().numpy())
-                    running_train_targets[i].extend(targets[:, i].cpu().numpy())
-
-            loss = loss / self.accumulation_steps
-            loss.backward()
+            loss_for_backward = loss / self.accumulation_steps
+            loss_for_backward.backward()
 
             torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
 
             if (batch_idx + 1) % self.accumulation_steps == 0 or (batch_idx + 1) == len(self.train_loader):
-                has_nan, has_large = self._check_gradients()
+                if self.gradient_debug:
+                    self._check_gradients()
                 self.optimizer.step()
-                self.optimizer.zero_grad()
+                self.optimizer.zero_grad(set_to_none=self.zero_grad_set_to_none)
 
             if self.scheduler_type == "CosineWithWarmup":
                 self.scheduler.step()
-                if (batch_idx + 1) % (self.log_interval // 2) == 0:
+                if (batch_idx + 1) % lr_log_interval == 0:
                     current_lr = self.optimizer.param_groups[0]['lr']
                     if self.use_wandb:
                         wandb.log({"batch_lr": current_lr}, step=self.global_example_ct)
 
-            running_train_loss += loss.item() * self.accumulation_steps * batch_size
+            running_train_loss += loss.detach().to(dtype=torch.float64) * batch_size
             self.train_example_ct += batch_size
             self.global_example_ct += batch_size
 
-            if (batch_idx + 1) % self.log_interval == 0:
-                overall_mae = sum(running_train_mae_per_target) / (len(running_train_mae_per_target) * epoch_example_ct) # if this is problematic then use self.train_example_ct, we need to not reset val_example cause of wandb, overall base your statistics on per-target MAE
-                self._train_log(loss.item() * self.accumulation_steps, overall_mae, self.train_example_ct, epoch)
+            if (batch_idx + 1) % train_log_interval == 0:
+                overall_mae = self._overall_mae_from_sums(
+                    running_train_mae_per_target,
+                    running_train_count_per_target,
+                )
+                self._train_log(float(loss.detach().float().item()), overall_mae, self.train_example_ct, epoch)
 
-        avg_train_loss = running_train_loss / len(self.train_loader.dataset)
+        if self.distributed:
+            total_train_loss = reduce_sum_tensor(running_train_loss, self.device).item()
+            total_train_count = reduce_sum_tensor(local_sample_count, self.device).item()
+            avg_train_loss = total_train_loss / max(total_train_count, 1.0)
+        else:
+            total_train_count = local_sample_count
+            avg_train_loss = running_train_loss.item() / max(total_train_count, 1.0)
         
-        target_metrics = {}
-        print("\nTraining metrics per target:")
-        for i, target_name in enumerate(self.target_names):
-            if i < target_count:
-                avg_target_mae = running_train_mae_per_target[i] / len(self.train_loader.dataset)
-                
-                if len(running_train_preds[i]) > 1:
-                    target_r2 = r2_score(running_train_targets[i], running_train_preds[i])
-                else:
-                    target_r2 = 0.0
-                    
-                print(f"  {target_name}: MAE = {avg_target_mae:.4f}, R² = {target_r2:.4f}")
-                
-                target_metrics[f"train_{target_name}_mae"] = avg_target_mae
-                target_metrics[f"train_{target_name}_r2"] = target_r2
+        target_metrics = self._finalize_target_metrics(
+            "train",
+            target_count,
+            running_train_mae_per_target,
+            running_train_ss_res_per_target,
+            running_train_y_sum_per_target,
+            running_train_y_sq_sum_per_target,
+            running_train_count_per_target,
+        )
         
         if self.use_wandb:
             metrics_dict = {
@@ -864,67 +1006,80 @@ class Trainer:
             Average validation loss for the epoch
         """
         self.model.eval()
-        running_val_loss = 0.0
+        running_val_loss = torch.zeros((), dtype=torch.float64, device=self.device)
         
         target_count = len(self.target_names)
-        running_val_mae_per_target = [0.0] * target_count
-        running_val_preds = [[] for _ in range(target_count)]
-        running_val_targets = [[] for _ in range(target_count)]
+        (
+            running_val_mae_per_target,
+            running_val_ss_res_per_target,
+            running_val_y_sum_per_target,
+            running_val_y_sq_sum_per_target,
+            running_val_count_per_target,
+        ) = self._new_metric_accumulators(target_count)
 
         epoch_example_ct = 0
+        local_sample_count = 0
+        val_log_interval = max(1, self.log_interval // 2)
 
         with torch.no_grad():
-            for batch_idx, batch_data in enumerate(tqdm(self.val_loader, 
-                                              desc=f'Epoch {epoch + 1}/{self.num_epochs} [Validation]')):
+            for batch_idx, batch_data in enumerate(tqdm(
+                self.val_loader,
+                desc=f'Epoch {epoch + 1}/{self.num_epochs} [Validation]',
+                disable=not self.is_main_process
+            )):
                 
                 inputs, mask, targets = batch_data
                 batch_size = inputs.size(0)
-                inputs = inputs.to(self.device)
+                inputs = inputs.to(self.device, non_blocking=self.non_blocking_transfer)
                 model_input = inputs
-                targets = targets.to(self.device)
-                mask = mask.to(self.device)
+                targets = targets.to(self.device, non_blocking=self.non_blocking_transfer)
+                mask = mask.to(self.device, non_blocking=self.non_blocking_transfer)
 
                 epoch_example_ct += batch_size
+                local_sample_count += batch_size
 
-                outputs = self.model(model_input, mask)
-                loss = self.criterion(outputs, targets)
+                with autocast_context(self.config, self.device):
+                    outputs = self.model(model_input, mask)
+                    loss = self.criterion(outputs, targets)
                 
-                if len(targets.shape) == 1:
-                    targets = targets.unsqueeze(1)
-                if len(outputs.shape) == 1:
-                    outputs = outputs.unsqueeze(1)
-                    
-                for i in range(min(target_count, outputs.shape[1])):
-                    target_mae = self.mae_criterion(outputs[:, i], targets[:, i]).item()
-                    running_val_mae_per_target[i] += target_mae * batch_size
-                    
-                    running_val_preds[i].extend(outputs[:, i].cpu().numpy())
-                    running_val_targets[i].extend(targets[:, i].cpu().numpy())
+                self._accumulate_regression_metrics(
+                    outputs,
+                    targets,
+                    target_count,
+                    running_val_mae_per_target,
+                    running_val_ss_res_per_target,
+                    running_val_y_sum_per_target,
+                    running_val_y_sq_sum_per_target,
+                    running_val_count_per_target,
+                )
 
-                running_val_loss += loss.item() * batch_size
+                running_val_loss += loss.detach().to(dtype=torch.float64) * batch_size
                 self.val_example_ct += batch_size
 
-                if (batch_idx + 1) % (self.log_interval // 2) == 0:
-                    overall_mae = sum(running_val_mae_per_target) / (len(running_val_mae_per_target) * epoch_example_ct) ## if this is problematic then use self.val_example_ct, we need to not reset val_example cause of wandb, overall base your statistics on per-target MAE
-                    self._validate_log(loss.item(), overall_mae, self.val_example_ct, epoch)
+                if (batch_idx + 1) % val_log_interval == 0:
+                    overall_mae = self._overall_mae_from_sums(
+                        running_val_mae_per_target,
+                        running_val_count_per_target,
+                    )
+                    self._validate_log(float(loss.detach().float().item()), overall_mae, self.val_example_ct, epoch)
 
-        avg_val_loss = running_val_loss / len(self.val_loader.dataset)
+        if self.distributed:
+            total_val_loss = reduce_sum_tensor(running_val_loss, self.device).item()
+            total_val_count = reduce_sum_tensor(local_sample_count, self.device).item()
+            avg_val_loss = total_val_loss / max(total_val_count, 1.0)
+        else:
+            total_val_count = local_sample_count
+            avg_val_loss = running_val_loss.item() / max(total_val_count, 1.0)
         
-        target_metrics = {}
-        print("\nValidation metrics per target:")
-        for i, target_name in enumerate(self.target_names):
-            if i < target_count:
-                avg_target_mae = running_val_mae_per_target[i] / len(self.val_loader.dataset)
-                
-                if len(running_val_preds[i]) > 1:
-                    target_r2 = r2_score(running_val_targets[i], running_val_preds[i])
-                else:
-                    target_r2 = 0.0
-                    
-                print(f"  {target_name}: MAE = {avg_target_mae:.4f}, R² = {target_r2:.4f}")
-                
-                target_metrics[f"val_{target_name}_mae"] = avg_target_mae
-                target_metrics[f"val_{target_name}_r2"] = target_r2
+        target_metrics = self._finalize_target_metrics(
+            "val",
+            target_count,
+            running_val_mae_per_target,
+            running_val_ss_res_per_target,
+            running_val_y_sum_per_target,
+            running_val_y_sq_sum_per_target,
+            running_val_count_per_target,
+        )
         
         if self.use_wandb:
             metrics_dict = {

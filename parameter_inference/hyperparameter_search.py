@@ -300,7 +300,7 @@ def objective(trial: optuna.trial.Trial, train_loader: torch.utils.data.DataLoad
         if config.dataset.pretrained:
             pretrained_weights_path = config.dataset.pretrained_model_path
             if os.path.exists(pretrained_weights_path):
-                pretrained_shared_weights = torch.load(pretrained_weights_path, map_location=device)
+                pretrained_shared_weights = torch.load(pretrained_weights_path, map_location=device, weights_only=True)
                 try:
                     model.feature_extractor.load_state_dict(pretrained_shared_weights['feature_extractor'])
                     model.projection.load_state_dict(pretrained_shared_weights['projection'])

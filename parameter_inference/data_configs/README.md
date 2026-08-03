@@ -34,6 +34,26 @@ python generate_dataset.py --detector ET --snr 50
 python generate_dataset.py --config data_configs/ligo_default.json --output my_custom_dataset
 ```
 
+### Generate in parallel:
+```bash
+python generate_dataset.py \
+  --config data_configs/ligo_default.json \
+  --parallel \
+  --workers 8 \
+  --shard-size 250 \
+  --batch-size 1000
+```
+
+### Reproduce the original noise-generation bugs:
+```bash
+python generate_dataset.py \
+  --config data_configs/ligo_default.json \
+  --buggy-noise
+```
+
+By default, `use_buggy_noise` is `false`, so generated data uses the fixed
+exact-length PSD noise path.
+
 ### Use default settings (no config file):
 ```bash
 python generate_dataset.py
@@ -49,6 +69,11 @@ python generate_dataset.py
 - `sensitivity_file`: PSD file for ET detector
 - `output_dir`: Directory to save generated dataset
 - `random_seed_base`: Base seed for reproducible generation
+- `parallel`: Enable deterministic multiprocessing generation
+- `num_workers`: Number of parallel worker processes
+- `shard_size`: Number of attempted parameter combinations per worker shard
+- `batch_size`: Number of generated waveforms per HDF5 write
+- `use_buggy_noise`: If true, reproduce the original PyCBC length/ET fallback bugs
 
 ## Output Structure
 

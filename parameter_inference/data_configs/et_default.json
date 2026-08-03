@@ -17,5 +17,13 @@
   "approximant": "SEOBNRv4",
   "random_seed_base": 2024,
   "output_dir": "et_seobnr",
-  "experiment_name": "et_seobnr"
+  "experiment_name": "et_seobnr",
+  "parallel": false,
+  "num_workers": 1,
+  "shard_size": 250,
+  "batch_size": 1000,
+  "keep_shards": false,
+  "overwrite_output": false,
+  "allow_skips": false,
+  "use_buggy_noise": false
 }

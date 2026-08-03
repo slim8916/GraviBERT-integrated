@@ -7,15 +7,32 @@ import os
 import h5py
 import numpy as np
 import pandas as pd
+import random
 #----------------------------------------------------------#
 import torch
 from functools import partial
 from torch.utils.data import TensorDataset, DataLoader
+from torch.utils.data.distributed import DistributedSampler
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import MinMaxScaler, StandardScaler
 from scipy import signal as scipy_signal
 #----------------------------------------------------------#
 from library import *
+
+
+def _seed_worker(worker_id, seed, rank=0):
+    worker_seed = seed + rank * 100000 + worker_id
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
+
+
+def _loader_runtime_kwargs(num_workers):
+    if num_workers > 0:
+        return {
+            "persistent_workers": True,
+            "prefetch_factor": 2,
+        }
+    return {}
 
 def preprocess_waveforms_with_mask(data, max_length=4096):
     """
@@ -139,7 +156,8 @@ def get_dataset(config, val_path=None, test_path=None, hyperparameter=False):
 
 
 def get_loaders(config, train, train_masks, val, val_masks, y_train, y_val, hyperparameter,
-                test=None, test_masks=None, y_test=None):
+                test=None, test_masks=None, y_test=None,
+                distributed=False, rank=0, world_size=1):
     """
     Creates data loaders including padding masks.
     """
@@ -147,22 +165,71 @@ def get_loaders(config, train, train_masks, val, val_masks, y_train, y_val, hype
     num_workers = config.num_workers if hasattr(config, 'num_workers') else 4
     pin_memory = config.pin_memory if hasattr(config, 'pin_memory') else False
     seed = config.seed
+    rank_seed = seed + rank * 100000
+    np.random.seed(rank_seed)
+    random.seed(rank_seed)
     g = torch.Generator()
-    g.manual_seed(seed)
+    g.manual_seed(rank_seed)
 
 
     # data, mask, labels
     train_dataset = TensorDataset(torch.tensor(train, dtype=torch.float32), torch.tensor(train_masks, dtype=torch.bool), torch.tensor(y_train, dtype=torch.float32))
     val_dataset = TensorDataset(torch.tensor(val, dtype=torch.float32), torch.tensor(val_masks, dtype=torch.bool), torch.tensor(y_val, dtype=torch.float32))
 
-    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=config.shuffle, num_workers=num_workers, pin_memory=pin_memory, generator=g, worker_init_fn=lambda worker_id: np.random.seed(seed + worker_id))
-    val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers, pin_memory=pin_memory, generator=g, worker_init_fn=lambda worker_id: np.random.seed(seed + worker_id))
+    train_sampler = DistributedSampler(
+        train_dataset,
+        num_replicas=world_size,
+        rank=rank,
+        shuffle=config.shuffle,
+        seed=seed,
+        drop_last=False,
+    ) if distributed else None
+    val_sampler = DistributedSampler(
+        val_dataset,
+        num_replicas=world_size,
+        rank=rank,
+        shuffle=False,
+        seed=seed,
+        drop_last=False,
+    ) if distributed else None
+
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=batch_size,
+        shuffle=(config.shuffle and train_sampler is None),
+        sampler=train_sampler,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
+        generator=g,
+        worker_init_fn=lambda worker_id: _seed_worker(worker_id, seed, rank),
+        **_loader_runtime_kwargs(num_workers),
+    )
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        sampler=val_sampler,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
+        generator=g,
+        worker_init_fn=lambda worker_id: _seed_worker(worker_id, seed, rank),
+        **_loader_runtime_kwargs(num_workers),
+    )
 
     if hyperparameter:
         return train_loader, val_loader
         
     test_dataset = TensorDataset(torch.tensor(test, dtype=torch.float32), torch.tensor(test_masks, dtype=torch.bool), torch.tensor(y_test, dtype=torch.float32))
-    test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers, pin_memory=pin_memory, generator=g, worker_init_fn=lambda worker_id: np.random.seed(seed + worker_id))
+    test_loader = DataLoader(
+        test_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
+        generator=g,
+        worker_init_fn=lambda worker_id: _seed_worker(worker_id, seed, rank),
+        **_loader_runtime_kwargs(num_workers),
+    )
     
     return train_loader, val_loader, test_loader
 
@@ -225,7 +292,20 @@ def collate_fn_masking(batch, masking_ratio, mask_segment_mean_len):
     return waveforms, masked_waveforms, padding_masks, loss_masks
 
 
-def get_pretraining_dataloaders( train_file_path, val_file_path, batch_size, masking_ratio, mask_segment_mean_len, max_length = 4096, num_workers = 0, seed = 42):
+def get_pretraining_dataloaders(
+    train_file_path,
+    val_file_path,
+    batch_size,
+    masking_ratio,
+    mask_segment_mean_len,
+    max_length=4096,
+    num_workers=0,
+    pin_memory=True,
+    seed=42,
+    distributed=False,
+    rank=0,
+    world_size=1,
+):
     """
     Creates and returns the training and validation DataLoaders for the pre-training task.
 
@@ -260,21 +340,54 @@ def get_pretraining_dataloaders( train_file_path, val_file_path, batch_size, mas
     )
     
     g = torch.Generator()
-    g.manual_seed(seed)
+    rank_seed = seed + rank * 100000
+    np.random.seed(rank_seed)
+    random.seed(rank_seed)
+    g.manual_seed(rank_seed)
     
+    train_sampler = DistributedSampler(
+        train_dataset,
+        num_replicas=world_size,
+        rank=rank,
+        shuffle=True,
+        seed=seed,
+        drop_last=False,
+    ) if distributed else None
+    val_sampler = DistributedSampler(
+        val_dataset,
+        num_replicas=world_size,
+        rank=rank,
+        shuffle=False,
+        seed=seed,
+        drop_last=False,
+    ) if distributed else None
+
     train_loader = DataLoader(
         train_dataset,
         batch_size=batch_size,
-        shuffle=True,
+        shuffle=(train_sampler is None),
+        sampler=train_sampler,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
         generator=g,
+        worker_init_fn=lambda worker_id: _seed_worker(worker_id, seed, rank),
         collate_fn=collate_with_masking,
+        **_loader_runtime_kwargs(num_workers),
     )
     val_loader = DataLoader(
         val_dataset,
         batch_size=batch_size,
         shuffle=False,
-        collate_fn=collate_with_masking
+        sampler=val_sampler,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
+        worker_init_fn=lambda worker_id: _seed_worker(worker_id, seed, rank),
+        collate_fn=collate_with_masking,
+        **_loader_runtime_kwargs(num_workers),
     )
     
-    print("Pre-training DataLoaders created successfully.")
+    print(
+        "Pre-training DataLoaders created successfully. "
+        f"Train batches: {len(train_loader)}, Val batches: {len(val_loader)}."
+    )
     return train_loader, val_loader

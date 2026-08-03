@@ -10,6 +10,8 @@ Key Features:
 - Simulate noise for different detectors:
   - Advanced LIGO (using pycbc's built-in 'aLIGOZeroDetHighPower' PSD).
   - Einstein Telescope (using a custom, user-provided PSD file).
+- Use fixed PSD noise generation by default, with the original buggy behavior
+  available only through the explicit ``use_buggy_noise`` option.
 - Scale waveforms to a specific target Signal-to-Noise Ratio (SNR).
 - Includes timeouts for long-running waveform calculations to prevent hangs.
 - Iterates over a grid of parameters to generate large datasets.
@@ -23,17 +25,21 @@ import warnings
 warnings.filterwarnings("ignore", "Wswiglal-redir-stdio")
 import os
 import random
+import shutil
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.interpolate import interp1d
+from concurrent.futures import ProcessPoolExecutor, as_completed
 #----------------------------------------------------------#
 from pycbc.waveform import get_td_waveform
 from pycbc.filter import sigma, highpass
 from pycbc.filter.matchedfilter import matched_filter
-from pycbc.types import FrequencySeries, TimeSeries
+from pycbc.types import FrequencySeries, TimeSeries, zeros
 from pycbc.noise import noise_from_psd
 from pycbc.psd import aLIGOZeroDetHighPower
 from pycbc.detector import Detector
+import lal
+import lalsimulation
 from scipy import signal
 #----------------------------------------------------------#
 import signal as sig
@@ -45,6 +51,57 @@ import h5py
 import time
 
 _PSD_CACHE = {}
+
+def noise_from_psd_exact_length(length, delta_t, psd, seed=None):
+    """
+    Generate PSD-colored Gaussian noise with exactly ``length`` samples.
+
+    PyCBC's noise_from_psd reconstructs an internal segment length as
+    ``int(1 / delta_t / psd.delta_f)``. For some valid PSD/time-grid pairs this
+    truncates to ``length - 1`` due to floating-point roundoff, which makes LAL
+    reject the PSD/segment combination. Use the normal PyCBC path when it is
+    safe; otherwise run the same algorithm with the requested length fixed.
+    """
+    reconstructed_length = int(1.0 / delta_t / psd.delta_f)
+
+    if reconstructed_length == length:
+        return noise_from_psd(length, delta_t, psd, seed=seed)
+
+    noise_ts = TimeSeries(zeros(length), delta_t=delta_t)
+
+    if seed is None:
+        seed = np.random.randint(2**32)
+
+    randomness = lal.gsl_rng("ranlux", int(seed))
+
+    n = length // 2 + 1
+    stride = length // 2
+
+    if stride <= 0:
+        raise ValueError("Noise length must be greater than 1")
+
+    if n > len(psd):
+        raise ValueError("PSD not compatible with requested delta_t")
+
+    psd_lal = (psd[0:n]).lal()
+    psd_lal.data.data[n - 1] = 0
+    psd_lal.data.data[0] = 0
+
+    segment = TimeSeries(zeros(length), delta_t=delta_t).lal()
+    length_generated = 0
+
+    lalsimulation.SimNoise(segment, 0, psd_lal, randomness)
+    while length_generated < length:
+        if (length_generated + stride) < length:
+            noise_ts.data[length_generated:length_generated + stride] = segment.data.data[0:stride]
+        else:
+            remaining = length - length_generated
+            noise_ts.data[length_generated:length] = segment.data.data[0:remaining]
+
+        length_generated += stride
+        lalsimulation.SimNoise(segment, stride, psd_lal, randomness)
+
+    return noise_ts
 
 class TimeoutException(Exception):
     """
@@ -119,8 +176,9 @@ def generate_et_waveform(
        duration=None,
        delta_f=None,
        plot=False,
-       verbose=False
-   ):
+       verbose=False,
+       use_buggy_noise=False
+):
     """
     Generates gravitational waveform with Einstein Telescope noise using a custom file with a tabulated PSD for the ET.
     
@@ -225,11 +283,27 @@ def generate_et_waveform(
             psd_array = np.nan_to_num(psd_array, nan=min_psd_value, posinf=1e20, neginf=min_psd_value)
             psd = FrequencySeries(psd_array, delta_f=psd.delta_f)
         
-        noise = noise_from_psd(len(hp), delta_t, psd, seed=random_seed)
+        if use_buggy_noise:
+            noise = noise_from_psd(len(hp), delta_t, psd, seed=random_seed)
+        else:
+            noise = noise_from_psd_exact_length(len(hp), delta_t, psd, seed=random_seed)
         
     except Exception as e:
-        noise_data = np.random.normal(0, 0.02*np.mean(abs(hp)), len(hp)) # 0.02 can be tweaked to be made larger about ~ 0.1, in order to create more noise or just skip the problematic waves, both works
-        noise = TimeSeries(noise_data, delta_t=delta_t, epoch=hp.start_time)
+        if use_buggy_noise:
+            # Original GraviBERT's ET path silently falls back to Gaussian noise
+            # when PyCBC/LAL PSD noise generation fails. The original fallback
+            # uses the process-global NumPy RNG, so two separate runs are not
+            # bitwise reproducible. Keep the same Gaussian fallback behavior,
+            # but seed it from the per-waveform seed so sequential and parallel
+            # integrated generation are deterministic.
+            rng = np.random.RandomState(int(random_seed) % (2**32))
+            noise_data = rng.normal(0, 0.02*np.mean(abs(hp)), len(hp))
+            noise = TimeSeries(noise_data, delta_t=delta_t, epoch=hp.start_time)
+        else:
+            raise RuntimeError(
+                f"ET PSD noise generation failed for length={len(hp)}, "
+                f"delta_t={delta_t}, delta_f={psd.delta_f}, seed={random_seed}"
+            ) from e
         
     noise._epoch = waveform_epoch
     
@@ -347,7 +421,8 @@ def generate_ligo_waveform(
         polarization=0.0,    # Polarization angle
         random_seed=42,
         generation_timeout=60,      # Increased timeout for IMRPhenomD 
-        plot=False            # Generate plots if True 
+        plot=False,           # Generate plots if True
+        use_buggy_noise=False
     ):
     
     """
@@ -395,7 +470,10 @@ def generate_ligo_waveform(
     
     snr = sigma(signal, psd=psd, low_frequency_cutoff=f_lower) # Calculate current SNR and scale signal in order to meet desired SNR 
     scaled_signal = signal * (target_snr/snr)
-    noise = noise_from_psd(len(signal), delta_t, psd, seed=random_seed) # Generate noise with same epoch as the waveform
+    if use_buggy_noise:
+        noise = noise_from_psd(len(signal), delta_t, psd, seed=random_seed) # Original GraviBERT behavior.
+    else:
+        noise = noise_from_psd_exact_length(len(signal), delta_t, psd, seed=random_seed) # Fixed exact-length behavior.
     noise._epoch = waveform_epoch  # Set the same epoch as the waveform
     noisy_signal = scaled_signal + noise # Combine signal and noise
 
@@ -486,6 +564,399 @@ def _save_batch(batch_results, metadata_file, h5_file, offset):
             grp.attrs['final_distance_for_snr'] = batch_results['final_distance_for_snr'][i]
             grp.attrs['target_snr'] = batch_results['target_snr'][i]
 
+def _empty_batch_results():
+    """Create the same in-memory batch structure used by the sequential generator."""
+    return {
+        'mass1': [], 'mass2': [], 'mtotal': [], 'q': [], 'spin1z': [], 'spin2z': [], 'chi_eff': [],
+        'final_distance_for_snr': [],
+        'target_snr': [], 'clean_signal': [], 'noise_signal': [], 'noisy_signal': [],
+        'times': [],
+    }
+
+
+def _initialize_metadata_file(metadata_file):
+    """Create a metadata CSV with the original sequential column layout."""
+    metadata_df = pd.DataFrame(columns=['mass1', 'mass2', 'mtotal', 'q', 'spin1z', 'spin2z',
+                                       'chi_eff', 'final_distance_for_snr', 'target_snr'])
+    metadata_df.to_csv(metadata_file, index_label='waveform_id')
+
+
+def _enumerate_generation_tasks(m1_range, m2_range, spin_range, random_seed_base):
+    """
+    Enumerate generation tasks in exactly the same nested-loop order as
+    generate_target_snr_dataset().
+
+    The original sequential code increments current_seed once per completed
+    loop iteration, including caught exceptions. Therefore, when waveform
+    generators do not return None, the deterministic seed for task_id is
+    random_seed_base + task_id.
+
+    Returned-None skips are special: the original code's "continue" skips the
+    seed increment. The parallel generator detects that case and aborts by
+    default instead of silently producing a seed-shifted dataset.
+    """
+    tasks = []
+    task_id = 0
+    for m1_val in m1_range:
+        for m2_val in m2_range:
+            if m1_val >= m2_val:
+                m1 = m1_val
+                m2 = m2_val
+                mtotal = m1 + m2
+                q = m1 / m2 if m2 > 0 else 0
+
+                for s1z in spin_range:
+                    for s2z in spin_range:
+                        chi_eff = (m1 * s1z + m2 * s2z) / mtotal if mtotal > 0 else 0
+                        tasks.append({
+                            'task_id': task_id,
+                            'seed': random_seed_base + task_id,
+                            'mass1': m1,
+                            'mass2': m2,
+                            'mtotal': mtotal,
+                            'q': q,
+                            'spin1z': s1z,
+                            'spin2z': s2z,
+                            'chi_eff': chi_eff,
+                        })
+                        task_id += 1
+    return tasks
+
+
+def _append_task_result(batch_results, task, data):
+    """Append one generated waveform to a batch using the original field layout."""
+    batch_results['mass1'].append(task['mass1'])
+    batch_results['mass2'].append(task['mass2'])
+    batch_results['mtotal'].append(task['mtotal'])
+    batch_results['q'].append(task['q'])
+    batch_results['spin1z'].append(task['spin1z'])
+    batch_results['spin2z'].append(task['spin2z'])
+    batch_results['chi_eff'].append(task['chi_eff'])
+    batch_results['final_distance_for_snr'].append(data['scaled_distance'])
+    batch_results['target_snr'].append(data['snr'])
+    batch_results['clean_signal'].append(data['clean_signal'])
+    batch_results['noise_signal'].append(data['noise_signal'])
+    batch_results['noisy_signal'].append(data['noisy_signal'])
+    batch_results['times'].append(data['times'])
+
+
+def _generate_waveform_for_task(task, params):
+    """Generate exactly one waveform for a pre-enumerated task."""
+    detector_type = params['detector_type']
+
+    if detector_type.upper() == "LIGO":
+        return generate_ligo_waveform(
+            mass1=task['mass1'], mass2=task['mass2'],
+            spin1z=task['spin1z'], spin2z=task['spin2z'],
+            distance=params['initial_distance_guess'],
+            target_snr=params['target_snr_value'],
+            f_lower=params['f_cutoff'],
+            sampling_rate=params['sampling_rate'],
+            approximant=params['approximant'],
+            random_seed=task['seed'],
+            plot=False,
+            use_buggy_noise=params['use_buggy_noise']
+        )
+
+    if detector_type.upper() == "ET":
+        return generate_et_waveform(
+            mass1=task['mass1'], mass2=task['mass2'],
+            spin1z=task['spin1z'], spin2z=task['spin2z'],
+            distance=params['initial_distance_guess'],
+            target_snr=params['target_snr_value'],
+            f_cutoff=params['f_cutoff'],
+            sampling_rate=params['sampling_rate'],
+            approximant=params['approximant'],
+            sensitivity_file=params['sensitivity_file'],
+            random_seed=task['seed'],
+            plot=False,
+            verbose=params['verbose_waveform'],
+            use_buggy_noise=params['use_buggy_noise']
+        )
+
+    raise ValueError(f"Unknown detector type: {detector_type}. Use 'LIGO' or 'ET'.")
+
+
+def _generate_shard(shard_id, tasks, params, shard_dir, batch_size):
+    """
+    Generate a contiguous task shard in one worker process.
+
+    Each worker writes only its own HDF5/CSV files. This avoids unsafe concurrent
+    writes to the same HDF5 file. The parent process later merges shard files in
+    shard_id order, which reproduces the sequential success ordering.
+    """
+    os.makedirs(shard_dir, exist_ok=False)
+    metadata_file = os.path.join(shard_dir, 'metadata.csv')
+    h5_file = os.path.join(shard_dir, 'waveforms.h5')
+    _initialize_metadata_file(metadata_file)
+
+    batch_results = _empty_batch_results()
+    total_saved = 0
+    failed_count = 0
+    skipped_count = 0
+
+    for task in tasks:
+        try:
+            data = _generate_waveform_for_task(task, params)
+
+            if data is None:
+                skipped_count += 1
+                continue
+
+            _append_task_result(batch_results, task, data)
+
+            if len(batch_results['mass1']) >= batch_size:
+                _save_batch(batch_results, metadata_file, h5_file, total_saved)
+                total_saved += len(batch_results['mass1'])
+                for key in batch_results:
+                    batch_results[key].clear()
+
+        except ValueError as ve:
+            failed_count += 1
+            print(
+                f"Error: m1={task['mass1']}, m2={task['mass2']}, "
+                f"s1z={task['spin1z']}, s2z={task['spin2z']}, "
+                f"targetSNR={params['target_snr_value']}, seed={task['seed']}. Error: {ve}",
+                flush=True
+            )
+        except Exception as e:
+            failed_count += 1
+            print(
+                f"Unexpected Error: m1={task['mass1']}, m2={task['mass2']}, "
+                f"s1z={task['spin1z']}, s2z={task['spin2z']}, "
+                f"targetSNR={params['target_snr_value']}, seed={task['seed']}. Error: {e}",
+                flush=True
+            )
+
+    if len(batch_results['mass1']) > 0:
+        _save_batch(batch_results, metadata_file, h5_file, total_saved)
+        total_saved += len(batch_results['mass1'])
+
+    return {
+        'shard_id': shard_id,
+        'attempted': len(tasks),
+        'saved': total_saved,
+        'failed': failed_count,
+        'skipped': skipped_count,
+        'metadata_file': metadata_file,
+        'h5_file': h5_file,
+        'shard_dir': shard_dir,
+    }
+
+
+def _prepare_parallel_output(output_dir, overwrite_output):
+    """Create/check output paths for parallel generation."""
+    os.makedirs(output_dir, exist_ok=True)
+    metadata_file = os.path.join(output_dir, 'metadata.csv')
+    h5_file = os.path.join(output_dir, 'waveforms.h5')
+    shards_dir = os.path.join(output_dir, '_parallel_shards')
+
+    existing_paths = [path for path in (metadata_file, h5_file, shards_dir) if os.path.exists(path)]
+    if existing_paths:
+        if not overwrite_output:
+            existing = "\n  ".join(existing_paths)
+            raise FileExistsError(
+                "Parallel generation refuses to overwrite existing output files. "
+                "Use --overwrite if these are disposable generated outputs.\n"
+                f"Existing paths:\n  {existing}"
+            )
+
+        for path in existing_paths:
+            if os.path.isdir(path):
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+
+    os.makedirs(shards_dir, exist_ok=False)
+    return metadata_file, h5_file, shards_dir
+
+
+def _merge_parallel_shards(shard_results, metadata_file, h5_file):
+    """
+    Merge per-shard outputs into the original final dataset format.
+
+    Shards are merged by shard_id, and groups inside each shard are merged by
+    their zero-padded local waveform name. Final waveform ids are re-packed as
+    waveform_000000, waveform_000001, ... exactly like the sequential generator.
+    """
+    ordered_shards = sorted(shard_results, key=lambda item: item['shard_id'])
+
+    metadata_header = "waveform_id,mass1,mass2,mtotal,q,spin1z,spin2z,chi_eff,final_distance_for_snr,target_snr\n"
+    metadata_idx = 0
+    with open(metadata_file, 'w') as output_metadata:
+        output_metadata.write(metadata_header)
+        for result in ordered_shards:
+            if not os.path.exists(result['metadata_file']):
+                continue
+            with open(result['metadata_file'], 'r') as shard_metadata:
+                next(shard_metadata, None)  # Skip shard header.
+                for line in shard_metadata:
+                    if not line.strip():
+                        continue
+                    _, row_without_local_id = line.split(',', 1)
+                    output_metadata.write(f"{metadata_idx},{row_without_local_id}")
+                    metadata_idx += 1
+
+    output_idx = 0
+    with h5py.File(h5_file, 'w') as output_h5:
+        for result in ordered_shards:
+            if not os.path.exists(result['h5_file']):
+                continue
+            with h5py.File(result['h5_file'], 'r') as shard_h5:
+                for source_name in sorted(shard_h5.keys()):
+                    target_name = f"waveform_{output_idx:06d}"
+                    output_h5.copy(shard_h5[source_name], target_name)
+                    output_idx += 1
+
+    if metadata_idx != output_idx:
+        raise RuntimeError(
+            f"Merged metadata/HDF5 count mismatch: metadata rows={metadata_idx}, HDF5 groups={output_idx}"
+        )
+
+    return {'total_saved': output_idx}
+
+
+def generate_target_snr_dataset_parallel(
+        m1_range,
+        m2_range,
+        spin_range,
+        target_snr_value=50.0,
+        initial_distance_guess=1000.0,
+        f_cutoff=20.0,
+        sampling_rate=4096,
+        sensitivity_file="ETB_PSD.txt",
+        approximant="SEOBNRv4",
+        random_seed_base=42,
+        output_dir='et_target_snr_dataset',
+        verbose_waveform=False,
+        detector_type="LIGO",
+        batch_size=1000,
+        num_workers=4,
+        shard_size=250,
+        keep_shards=False,
+        overwrite_output=False,
+        allow_skips=False,
+        use_buggy_noise=False
+    ):
+    """
+    Parallel version of generate_target_snr_dataset().
+
+    Determinism guarantee:
+    - tasks are pre-enumerated in the exact sequential nested-loop order;
+    - seed = random_seed_base + task_id;
+    - each shard is contiguous in task order;
+    - final merge is by shard_id, then local waveform order.
+
+    This preserves the same final ordering as the sequential generator, including
+    packed waveform ids when a task raises an exception.
+
+    Important compatibility note:
+    the original sequential loop uses "continue" when a waveform generator returns
+    None, which skips the current_seed increment. That makes later noise seeds
+    depend on earlier runtime failures. For safety, this parallel implementation
+    aborts on returned-None skips by default instead of silently producing a
+    seed-shifted dataset. Pass allow_skips=True only if you accept that behavior.
+    """
+    start_time = time.time()
+
+    if num_workers < 1:
+        raise ValueError("num_workers must be >= 1")
+    if shard_size < 1:
+        raise ValueError("shard_size must be >= 1")
+    if batch_size < 1:
+        raise ValueError("batch_size must be >= 1")
+
+    tasks = _enumerate_generation_tasks(m1_range, m2_range, spin_range, random_seed_base)
+    unique_combinations = len(tasks)
+
+    print(f"Detector Type: {detector_type}")
+    print(f"Target SNR: {target_snr_value}")
+    print(f"Approximant: {approximant}")
+    print(f"Folder: {output_dir}")
+    print(f"Total unique parameter combinations: {unique_combinations}")
+    print(f"Parallel workers: {num_workers}")
+    print(f"Shard size: {shard_size}")
+    print(f"Allow skips: {allow_skips}")
+    print(f"Buggy noise compatibility mode: {use_buggy_noise}")
+
+    metadata_file, h5_file, shards_dir = _prepare_parallel_output(output_dir, overwrite_output)
+
+    params = {
+        'target_snr_value': target_snr_value,
+        'initial_distance_guess': initial_distance_guess,
+        'f_cutoff': f_cutoff,
+        'sampling_rate': sampling_rate,
+        'sensitivity_file': sensitivity_file,
+        'approximant': approximant,
+        'verbose_waveform': verbose_waveform,
+        'detector_type': detector_type,
+        'use_buggy_noise': use_buggy_noise,
+    }
+
+    shard_specs = []
+    for shard_id, start_idx in enumerate(range(0, unique_combinations, shard_size)):
+        shard_tasks = tasks[start_idx:start_idx + shard_size]
+        shard_dir = os.path.join(shards_dir, f"shard_{shard_id:06d}")
+        shard_specs.append((shard_id, shard_tasks, params, shard_dir, batch_size))
+
+    shard_results = []
+    with ProcessPoolExecutor(max_workers=num_workers) as executor:
+        futures = {
+            executor.submit(_generate_shard, shard_id, shard_tasks, params, shard_dir, batch_size): shard_id
+            for shard_id, shard_tasks, params, shard_dir, batch_size in shard_specs
+        }
+
+        progress_bar = tqdm(total=unique_combinations, desc=f"Generating dataset in parallel (Target SNR={target_snr_value})")
+        for future in as_completed(futures):
+            result = future.result()
+            shard_results.append(result)
+            progress_bar.update(result['attempted'])
+            tqdm.write(
+                f"Finished shard {result['shard_id']:06d}: "
+                f"attempted={result['attempted']}, saved={result['saved']}, "
+                f"skipped={result['skipped']}, failed={result['failed']}"
+            )
+        progress_bar.close()
+
+    total_generated = sum(result['saved'] for result in shard_results)
+    total_failed = sum(result['failed'] for result in shard_results)
+    total_skipped = sum(result['skipped'] for result in shard_results)
+
+    if total_skipped > 0 and not allow_skips:
+        raise RuntimeError(
+            "Parallel generation encountered waveform-generation skips "
+            f"(returned None) in {total_skipped} attempted samples. "
+            "The original sequential code accidentally does not increment the "
+            "noise seed after these skips, so exact sequential equivalence is "
+            "not guaranteed. Re-run with different parameters/timeouts, inspect "
+            "the shard logs, or pass --allow-skips if you accept this divergence."
+        )
+
+    merge_result = _merge_parallel_shards(shard_results, metadata_file, h5_file)
+    total_saved = merge_result['total_saved']
+
+    print(f"Generated {total_generated} out of {unique_combinations} unique combinations.")
+    print(f"Skipped {total_skipped}; failed {total_failed}.")
+    print(f"Merged {total_saved} waveforms into final dataset.")
+
+    if not keep_shards:
+        shutil.rmtree(shards_dir)
+    else:
+        print(f"Kept shard files in: {shards_dir}")
+
+    end_time = time.time()
+    elapsed_time = end_time - start_time
+    hours, remainder = divmod(elapsed_time, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    print(f"Elapsed time: {int(hours):02d}:{int(minutes):02d}:{seconds:.2f}")
+
+    return {
+        "total_generated": total_generated,
+        "total_saved": total_saved,
+        "total_failed": total_failed,
+        "total_skipped": total_skipped,
+    }
+
 def generate_target_snr_dataset(
         m1_range,
         m2_range,
@@ -500,7 +971,8 @@ def generate_target_snr_dataset(
         output_dir='et_target_snr_dataset',
         verbose_waveform=False,
         detector_type="LIGO",
-        batch_size=1000
+        batch_size=1000,
+        use_buggy_noise=False
     ):
     """
     Generates and saves a dataset of gravitational waveforms over a parameter grid.
@@ -556,6 +1028,7 @@ def generate_target_snr_dataset(
     print(f"Approximant: {approximant}")
     print(f"Folder: {output_dir}")
     print(f"Total unique parameter combinations: {unique_combinations}")
+    print(f"Buggy noise compatibility mode: {use_buggy_noise}")
     
     # Initialize batch processing
     os.makedirs(output_dir, exist_ok=True)
@@ -600,7 +1073,8 @@ def generate_target_snr_dataset(
                                     distance=initial_distance_guess, target_snr=target_snr_value,
                                     f_lower=f_cutoff, sampling_rate=sampling_rate, approximant=approximant,
                                     random_seed=current_seed,
-                                    plot=False
+                                    plot=False,
+                                    use_buggy_noise=use_buggy_noise
                                 )
                             elif detector_type.upper() == "ET":
                                 data = generate_et_waveform(
@@ -610,7 +1084,8 @@ def generate_target_snr_dataset(
                                     sensitivity_file=sensitivity_file,
                                     random_seed=current_seed,
                                     plot=False,
-                                    verbose=verbose_waveform
+                                    verbose=verbose_waveform,
+                                    use_buggy_noise=use_buggy_noise
                                 )
                             else:
                                 raise ValueError(f"Unknown detector type: {detector_type}. Use 'LIGO' or 'ET'.")

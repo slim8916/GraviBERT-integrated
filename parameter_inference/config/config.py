@@ -27,8 +27,8 @@ class DatasetConfig:
     # basic settings    
     shuffle: bool = True
     batch_size: int = 250
-    num_workers: int = 0
-    pin_memory: bool = False
+    num_workers: int = 4
+    pin_memory: bool = True
 
     # load pretrained weights if initialized
     pretrained: bool = False
@@ -148,10 +148,35 @@ class PretrainConfig:
 
 
 @dataclass
+class PerformanceConfig:
+    """
+    Runtime performance options. Defaults are chosen for modern NVIDIA GPUs
+    such as H100 while keeping numerics close to the FP32 baseline.
+    """
+    amp: bool = True
+    amp_dtype: str = "bf16"
+    allow_tf32: bool = True
+    matmul_precision: str = "high"
+    cudnn_benchmark: bool = True
+    deterministic: bool = False
+    fused_adamw: bool = True
+    zero_grad_set_to_none: bool = True
+    non_blocking_transfer: bool = True
+    ddp_gradient_as_bucket_view: bool = True
+    ddp_static_graph: bool = False
+    compile_model: bool = False
+    sync_batchnorm: bool = True
+    gradient_debug: bool = False
+    nonfinite_check_interval: int = 0
+    progress_update_interval: int = 20
+
+
+@dataclass
 class Config:
     dataset: DatasetConfig = field(default_factory=DatasetConfig)
     wandb: WandBConfig = field(default_factory=WandBConfig)
     pretrain: PretrainConfig = field(default_factory=PretrainConfig)
+    performance: PerformanceConfig = field(default_factory=PerformanceConfig)
 
     experiment_name: str = "reproducibility, snr10, nogaussian, small"
     output_dir: str = "configurations"  
@@ -177,6 +202,7 @@ class Config:
                 "hyperparameters": self.wandb.hyperparameters
             },
             "pretrain": self.pretrain.__dict__,
+            "performance": self.performance.__dict__,
             "experiment_name": self.experiment_name,
             "output_dir": self.output_dir
         }
@@ -215,11 +241,13 @@ class Config:
         wandb_config.hyperparameters = wandb_dict.get('hyperparameters', {})
         
         pretrain_config = PretrainConfig(**config_dict.get('pretrain', {}))
+        performance_config = PerformanceConfig(**config_dict.get('performance', {}))
         
         config = cls(
             dataset=dataset_config,
             wandb=wandb_config,
             pretrain=pretrain_config,
+            performance=performance_config,
             experiment_name=config_dict.get('experiment_name', "default_experiment"),
             output_dir=config_dict.get('output_dir', "configurations")
         )
